@@ -171,7 +171,7 @@ def preview(action, args, scope, *, lang=None, allow_hints=False):
         # to build a preview. The project and its policy are rechecked on use.
         if is_drive_root(p) and action in {"file_access_scope", "list_directory", "search_files"}:
             continue
-        if p.is_dir() and action not in POWER and action != "run_command":
+        if p.is_dir() and action not in POWER and action not in ("run_command", "Bash"):
             entry.append(tree_stamp(p, scope.excluded_roots))
             if action.startswith("git_") and (p / ".git").is_file():
                 for key in ("HEAD", "index", "config", "packed-refs", "refs"):
@@ -202,6 +202,47 @@ def preview(action, args, scope, *, lang=None, allow_hints=False):
                 diff = unified(before, args["content"], str(paths[0]))
             except (UnicodeError, ValueError):
                 pass
+    elif action == "Write":
+        if len(args["content"]) <= 96000 and (
+            not paths[0].exists() or (paths[0].is_file() and paths[0].stat().st_size <= 96000)
+        ):
+            try:
+                before = read_text(paths[0])[1] if paths[0].exists() else ""
+                diff = unified(before, args["content"], str(paths[0]))
+            except (UnicodeError, ValueError):
+                pass
+    elif action == "Edit":
+        try:
+            old_string, new_string = args["old_string"], args["new_string"]
+            old_view = old_string.replace("\r\n", "\n")
+            new_view = new_string.replace("\r\n", "\n")
+            if old_string == new_string:
+                raise ValueError("No changes to make: old_string and new_string are exactly the same.")
+            if old_string == "":
+                if paths[0].exists():
+                    before = read_text(paths[0])[1].replace("\r\n", "\n")
+                    if before.strip():
+                        raise ValueError("Cannot create new file - file already exists.")
+                else:
+                    before = ""
+                diff = unified(before, new_view, str(paths[0]))
+            else:
+                _, raw = read_text(paths[0])
+                before = raw.replace("\r\n", "\n")
+                count = before.count(old_view)
+                if count == 0:
+                    raise ValueError(f"String to replace not found in file.\nString: {old_string}")
+                if count > 1 and not args.get("replace_all"):
+                    raise ValueError(
+                        f"Found {count} matches of the string to replace, but replace_all is false. "
+                        "To replace all occurrences, set replace_all to true. To replace only one occurrence, "
+                        "please provide more context to uniquely identify the instance.\n"
+                        f"String: {old_string}"
+                    )
+                after = before.replace(old_view, new_view) if args.get("replace_all") else before.replace(old_view, new_view, 1)
+                diff = unified(before, after, str(paths[0]))
+        except (OSError, ValueError, UnicodeError) as exc:
+            raise ValueError(f"{paths[0]}: {exc}") from exc
     if diff and len(diff) > 1800:
         marker = "\n" + t("approval.diff.truncated", lang=lang)
         diff = diff[:1800 - len(marker)] + marker

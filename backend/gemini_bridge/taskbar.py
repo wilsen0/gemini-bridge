@@ -306,7 +306,7 @@ def detail_card(scale, light, online, count, zh, activity):
     project = activity.get("project") or ""
     source = activity.get("source") or ""
     detail = activity.get("detail") or ""
-    if detail.startswith("run_command · "):
+    if detail.startswith(("run_command · ", "Bash · ")):
         detail = ("命令 " if zh else "Command ") + detail.split(" · ", 1)[1]
     img = shell(304, 128, light).copy()
     d = ImageDraw.Draw(img)

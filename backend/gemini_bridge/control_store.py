@@ -860,7 +860,7 @@ class Store(NoteRouting):
             lang = lang or self.language()
             options = []
             if project_asks:
-                if action == "run_command":
+                if action in ("run_command", "Bash"):
                     _, policy = self.policy(db, cid, project)
                     options = command_allow_options(
                         command_prefix(args["command"]), policy.get("commandAllowPrefixes", []), lang=lang,
@@ -923,7 +923,7 @@ class Store(NoteRouting):
         }
         if row["status"] == "pending":
             item["allowOptions"] = json.loads(row["allow_options"] or "[]")
-        if row["action"] == "run_command" and row["args"]:
+        if row["action"] in ("run_command", "Bash") and row["args"]:
             command = json.loads(row["args"])["command"]
             item.update(command=command, cwd=item["targets"][0], risk="normal" if command_prefix(command) else "high")
             if row["reply_notice"]:
@@ -988,7 +988,7 @@ class Store(NoteRouting):
             raise Problem("invalid_decision", self._text("approval.only_once"))
 
         changed = []
-        if row["action"] == "run_command":
+        if row["action"] in ("run_command", "Bash"):
             command = json.loads(row["args"])["command"]
             policy = {
                 **dict.fromkeys(KEYS, "deny"), "connectionId": cid, "tasks": {},
@@ -1194,7 +1194,7 @@ class Store(NoteRouting):
                        json_extract(snapshot,'$.replyNotice') AS reply_notice,
                        json_extract(snapshot,'$.displayImpact') AS display_impact,
                        json_extract(snapshot,'$.allowOptions') AS allow_options,
-                       CASE WHEN action='run_command' THEN args END AS args FROM approvals
+                       CASE WHEN action IN ('run_command','Bash') THEN args END AS args FROM approvals
                 ORDER BY (status IN ('pending','approved','running')) DESC,created DESC LIMIT 80)
                 SELECT r.*,c.label FROM recent r JOIN approval_display c ON c.id=r.id
                 WHERE r.seq<? ORDER BY r.seq DESC""",

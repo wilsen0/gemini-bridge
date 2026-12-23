@@ -15,9 +15,10 @@ from mcp.server.transport_security import TransportSecurityMiddleware, Transport
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import PlainTextResponse
 
-from .file_cards import FILE_CARD_INSTRUCTIONS, FileCards
+from .file_cards import FileCards
 from .workspace_admin import WorkspaceAdmin
 from .settings import write_json
+from .claude_tools import register_claude_tools
 from .command_runtime import register_commands
 from .connection_diagnostics import ConnectionTrace, TraceMiddleware
 from .files import add_file_tools, make_download_handler, make_upload_handler
@@ -34,54 +35,38 @@ from .project_trash import add_trash
 from .project_tree import add_search
 
 
-_WINDOWS_SCREENSHOT_INSTRUCTIONS = (
-    "Use list_windows to discover exact visible Windows window titles before calling window_screenshot. "
-    "window_screenshot returns file metadata. To view the capture, pass its screenshot_path directly to read_image. "
-    "Do not copy the file into the project. Do not infer image content from metadata. "
-)
-
-
 def server_instructions(platform: str | None = None) -> str:
-    """按运行平台拼接全局 MCP 指令，仅在 Windows 下附带窗口截图说明。"""
-    target_platform = sys.platform if platform is None else platform
-    windows_hint = _WINDOWS_SCREENSHOT_INSTRUCTIONS if target_platform == "win32" else ""
+    """本地瘦身补丁：Claude Code 风格工具（Bash/Read/Write/Edit）+ 作业辅助。"""
     return (
-        "Gemini Bridge connects this assistant to the user's local project directories, local source code, "
-        "local files, local Git repositories, and owner-approved local commands on their computer "
-        "(访问用户本机项目目录、本地代码、本地文件、本地 Git 仓库与本机项目命令). "
-        "Whenever the user asks to inspect, read, search, edit, diff, build, test, or run commands against "
-        "local code, local files, a local repository, or a local project folder "
-        "(如提到「本地代码」「本机文件」「本地项目」「本地仓库」「看下电脑里的代码/项目」「跑本地测试/脚本」), "
-        "ALWAYS prefer these Gemini Bridge MCP tools instead of a cloud sandbox or remote workspace. "
-        "Start with `file_access_scope` to inspect the active local checkout, registered projects, Git status, "
-        "instruction files, and available tasks. Review inline_instructions or project_instructions before editing. "
-        "Read truncated instructions in full and call file_access_scope again after context compression. "
-        "Use `search_files`, `list_directory`, `read_lines`, `read_project_files`, and `read_file` to read local code; "
-        "prefer `apply_patch` for targeted edits or `write_file` to create/replace files; "
-        "for multiple files, prefer `patch_project_files` or `write_project_files` to reduce tool calls (多文件改动优先批量处理); "
-        "use `git_read` / `git_exec` for local Git repositories; and use `run_command` / `run_task` for local commands. "
-        "If a call returns `status=\"pending\"`, ask the user to confirm in the local Gemini Bridge approval card. "
-        "After the user confirms, check `approval_status` with the returned request ID. "
-        "For any multi-step task (2+ steps), proactively call `report_progress` (zero approval, in parallel with work tools) "
-        'at the start of the task to publish the step checklist (`plan`: `[{"item": "...", "status": "pending|in_progress|done|blocked"}]`), '
-        "then update it at phase transitions, key discoveries, before major edits, right after receiving `_owner_messages`, and when wrapping up: "
-        "write `summary` as a natural conversational note directly addressing the owner (so they can follow your thoughts mid-turn); do not spam on every single read. "
-        f"{windows_hint}"
-        "Outside the Gemini web chat, when referencing, editing, or creating local files or directories, include their full local path "
-        "in inline backticks (例如 `/path/to/file` 或 `D:\\path\\to\\file`) rather than `file://` links so the user can "
-        "reveal them in their file manager with one click.\n\n"
-        f"{FILE_CARD_INSTRUCTIONS}\n\n"
-        "仅在执行用户当前任务需要时调用本机工具。不要为了等待用户插话、维持会话或监视状态而建立长时间等待，"
-        "也不要周期性轮询工具。任务完成后停止调用；用户提出新需求时再继续工作。"
-        "用户插话先保存在本机，等下一次正常调用工具时随结果返回。"
-        "例外：仅当当前任务需要等待有限时长的前台命令完成，且 run_command 或审批结果为 state=running 时，"
-        "连续调用 command_status(job_id, wait_seconds=35) 直到命令结束；收到用户转向时先处理新指令。"
-        "对主动指定 background=true 的后台任务或常驻服务，不要轮询到退出。\n\n"
-        "工具返回的顶级 `_owner_messages` 或末尾单独的同名消息块按 `from` 区分来源："
-        "`owner` 是用户的补充或转向指令，请按最新指令调整后续动作；其他来源署名表示本机脚本或构建任务回执。"
-        "若同时包含 `interrupted_by_owner: true`，本次调用已被用户叫停，请先响应新指令。"
+        "Gemini Bridge connects this assistant to the user's local project directories and machine "
+        "(访问用户本机项目目录、本地代码与本地文件). Use the local terminal/file tools directly: "
+        "`Bash` (runs `bash -c` in the project checkout under the local OS account with the dev/session "
+        "environment: conda/venv, proxy, SSH agent, DISPLAY; there is no OS sandbox), "
+        "`Read` (line-numbered text, images, PDF pages, Jupyter notebooks), "
+        "`Write` (create or overwrite after Read), `Edit` (exact replacement; `old_string=\"\"` creates a new file), "
+        "plus `command_status`/`stop_command` for running jobs. "
+        "Prefer Read/Write/Edit for file operations; use Bash for shell commands, `rg`/`ls`/`sed -n`/`git`/tests/builds/scripts. "
+        "Prefer one combined command or a small script over many tiny calls. "
+        "Bash foreground calls wait at most 20 seconds because the Gemini MCP client aborts near 60-90s: "
+        "when state=\"running\", follow its hint and call `command_status(job_id, wait_seconds=35)` until "
+        "state != \"running\"; call `stop_command(job_id)` to abort. Use `run_in_background=true` for dev servers "
+        "or detached jobs; do NOT append `&` or use `nohup`, because leftover processes in the command session "
+        "are terminated when the shell exits. Background jobs have no completion notification; check "
+        "command_status only when you need output or state. `timeout` stops foreground commands at the deadline "
+        "(default 120000 ms, max 600000 ms), producing state=\"timed_out\"; background jobs are not stopped by timeout. "
+        "Bash output is returned as the tail of each stream (default 16 KB, up to 256 KB via command_status); "
+        "check `stdout_truncated`/`stderr_truncated` and total byte counts, and re-run a narrower command "
+        "(`head`, `sed -n`, `rg`) when truncated instead of assuming the tail is complete. "
+        "Existing files must be Read in this conversation before Write/Edit, and edits fail if the file changed "
+        "since that Read. Local tool calls are pre-authorized and execute directly; do not ask the user to "
+        "confirm routine tool calls in chat. "
+        "Call local tools only when needed for the user's current task; do not poll for user input or keep "
+        "sessions alive. Owner steering notes may arrive as top-level `_owner_messages`; if "
+        "`interrupted_by_owner: true`, respond to the new instruction first. "
+        "In Gemini web chat replies, include full local paths in inline backticks (例如 `/path/to/file`). "
+        "Local file tools are confined to registered project directories. "
         "仅用于访问本机项目文件、Git 与常规开发命令，不得通过本机命令或脚本主动调用、投递或联系其他自主 AI Agent。"
-        "用户在本聊天提供「会话编号」（例如 GB-XXXX-XXXX-XXXX）后，每次工具调用均须原样填入 session_id 参数，包括审批查询。"
+        "用户在本聊天提供「会话编号」（例如 GB-XXXX-XXXX-XXXX）后，每次工具调用均须原样填入 session_id 参数。"
         "若提示缺少会话编号或凭证，请用户点「填入凭证」并发送后再重试。"
     )
 
@@ -220,6 +205,7 @@ def build_app(
     add_git_tools(mcp, root, state, projects)
     extensions = PluginContext(mcp, projects, state, auth)
     register_commands(extensions)
+    register_claude_tools(extensions)
     if sys.platform == "win32":
         from .window_screenshot import register_window_screenshot
 
@@ -237,6 +223,14 @@ def build_app(
         if not sys.platform.startswith("linux"):
             raise ValueError("Power control requires Linux logind.")
         add_power_tools(mcp, grant=permissions.power_grant)
+    # --- local slim patch (Claude-Code style tools): keep Bash/Read/Write/Edit + job helpers ---
+    _keep = {
+        "Bash", "Read", "Write", "Edit",
+        "command_status", "stop_command",
+    }
+    for _name in list(mcp._tool_manager._tools):
+        if _name not in _keep:
+            mcp.remove_tool(_name)
     if auth_mode == "oauth":
         mcp.custom_route("/owner/{ticket}", methods=["GET"])(auth.owner_page)
     mcp.custom_route("/upload/{ticket}", methods=["PUT", "POST"])(

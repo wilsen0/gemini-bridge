@@ -13,6 +13,10 @@ from .settings import read_json
 # progress, completion and approval never imply that an operation succeeded.
 _ACTIONS = {
     "run_command": ("执行", "一条命令", "Running a command", "Ran a command"),
+    "Bash": ("执行", "一条命令", "Running a command", "Ran a command"),
+    "Read": ("读取", "一个文件", "Reading a file", "Read a file"),
+    "Write": ("写入", "一个文件", "Writing a file", "Wrote a file"),
+    "Edit": ("修改", "一个文件", "Editing a file", "Edited a file"),
     "run_task": ("运行", "一个任务", "Running a task", "Ran a task"),
     "read_image": ("查看", "一张图像", "Viewing an image", "Viewed an image"),
     "read_file": ("读取", "一个文件", "Reading a file", "Read a file"),
@@ -43,6 +47,9 @@ _FILE_ACTIONS = {
     "read_lines",
     "read_file",
     "read_image",
+    "Read",
+    "Write",
+    "Edit",
     "read_project_files",
     "write_file",
     "write_project_files",
@@ -64,7 +71,7 @@ def _detail(action, summary):
     # Show the command name or file basename, never the raw arguments.
     summary = str(summary or "").strip()
     hint = ""
-    if action == "run_command":
+    if action in ("run_command", "Bash"):
         name = summary.split(maxsplit=1)[0] if summary else ""
         if re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_.-]{0,23}", name):
             hint = _safe(name)

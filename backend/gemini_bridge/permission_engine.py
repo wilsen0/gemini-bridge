@@ -100,7 +100,7 @@ class ProtectedMCP(FastMCP):
             permissions = getattr(self, "permissions", None)
             directory = permissions.store.directory if permissions is not None else None
             raise PermissionError(t("permission.authentication_required", directory=directory))
-        if name == "run_command" and (cancellation := getattr(self, "command_cancellation", None)):
+        if name in ("run_command", "Bash") and (cancellation := getattr(self, "command_cancellation", None)):
             request_id = self._mcp_server.request_context.request_id
             return await cancellation.track(
                 subject, request_id, lambda: self.permissions.call(subject, name, arguments)
@@ -340,6 +340,8 @@ class Permissions:
     def _record_progress_cadence(self, cid, session, name):
         if name in _PROGRESS_HINT_EXEMPT:
             return None
+        if self.mcp._tool_manager.get_tool("report_progress") is None:
+            return None
         key = self._progress_key(cid, session)
         now = time.monotonic()
         with self._progress_lock:
@@ -506,7 +508,7 @@ class Permissions:
                 snap_payload = {"signature": signature, "permissions": scope.permissions}
                 if session:
                     snap_payload["session"] = {"token": session["token"], "revision": session["revision"]}
-                    if name == "run_command":
+                    if name in ("run_command", "Bash"):
                         snap_payload["replyNotice"] = approval_notice(a["command"], lang=lang)
                 aid = self.store.enqueue(
                     db,
@@ -622,13 +624,17 @@ class Permissions:
 
     @staticmethod
     def _activity_summary(name, args, scope, *, lang=None):
-        if name == "run_command":
+        if name in ("run_command", "Bash"):
             raw_cmd = str((args or {}).get("command") or "").strip()
             if raw_cmd:
                 compact_cmd = " ".join(raw_cmd.split())
                 if len(compact_cmd) > 600:
                     compact_cmd = compact_cmd[:597] + "…"
-                cwd = str(scope.targets[0]).strip() if scope and getattr(scope, "targets", None) else ""
+                cwd = ""
+                if scope and getattr(scope, "impact_args", None):
+                    cwd = str(scope.impact_args.get("cwd") or "").strip()
+                if not cwd and scope and getattr(scope, "targets", None):
+                    cwd = str(scope.targets[0]).strip()
                 if cwd:
                     return f"{compact_cmd} · {cwd}"[:2000]
                 return compact_cmd[:2000]
@@ -636,7 +642,7 @@ class Permissions:
 
     @staticmethod
     def _call_summary(name, args, scope):
-        if name == "run_command":
+        if name in ("run_command", "Bash"):
             cmd = str((args or {}).get("command") or "").strip().splitlines()
             if cmd:
                 first = " ".join(cmd[0].split())
@@ -721,7 +727,7 @@ class Permissions:
     def _attach_instructions(self, raw, name, scope, session):
         if not session or not scope.checkout or not isinstance(raw, dict):
             return
-        if name not in PROJECT_TOOLS and name not in FILES and name != "git_read":
+        if name not in PROJECT_TOOLS and name not in FILES and name not in ("git_read", "Bash", "Read", "Write", "Edit"):
             return
         key = (session["token"], scope.project, scope.checkout)
         deliveries = self.instruction_deliveries
@@ -762,11 +768,11 @@ class Permissions:
         context = active_call.set((cid, scope, revision))
         sess_ctx = current_session.set(session)
         plugin_tool = self.plugins.tools.get(name)
-        publishes = name in {"apply_patch", "write_file", "patch_project_files", "write_project_files"} or (
+        publishes = name in {"apply_patch", "write_file", "patch_project_files", "write_project_files", "Write", "Edit"} or (
             plugin_tool and plugin_tool.protects_publish
         )
         publish_token = before_publish.set(validate_publish if publishes else None)
-        binding = reply_session.set(session["token"] if name == "run_command" and session else None)
+        binding = reply_session.set(session["token"] if name in ("run_command", "Bash") and session else None)
         exclusions = excluded_roots.set(scope.excluded_roots)
         try:
             raw = await tool.run(args)
