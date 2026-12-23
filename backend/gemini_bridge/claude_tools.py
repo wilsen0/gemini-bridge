@@ -410,10 +410,11 @@ def register_claude_tools(ctx):
             return result
         data = read_limited(path, allow_large)
         if suffix == ".ipynb":
-            remember(path, _sha_bytes(data))
             if not data:
+                remember(path, _sha_bytes(data))
                 return "<system-reminder>Warning: the file exists but the contents are empty.</system-reminder>"
             result = _notebook_result(data, path)
+            remember(path, _sha_bytes(data))
             return result
         content = decode_text(data)
         remember(path, _sha_bytes(data))

@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Run Gemini Bridge managed service using the saved relay prefs."""
 import signal
-import sys
 import time
 from pathlib import Path
 

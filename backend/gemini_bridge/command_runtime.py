@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 from .claude_tool_docs import BASH_DESCRIPTION, BASH_SCHEMA
 from .command_cancellation import CommandCancellation
 from .command_policy import command_prefix
-from .permission_scope import Scope
+from .permission_scope import Scope, current_session
 
 ACTIONS = {"run_command", "Bash", "command_status", "stop_command"}
 MAX_ACTIVE = 6
@@ -197,12 +197,18 @@ class CommandJobs:
             raise PermissionError("Unknown command job for this connection.")
         return job
 
+    @staticmethod
+    def cwd_key(cid, project):
+        session = current_session.get()
+        token = session.get("token") if isinstance(session, dict) else None
+        return (("chat", token) if token else ("cid", cid), project)
+
     def session_cwd(self, cid, project, root: Path) -> Path:
-        key = (cid, project)
+        key = self.cwd_key(cid, project)
         cwd = self.session_cwds.get(key)
         if cwd is not None:
             try:
-                if cwd.is_dir() and cwd.is_relative_to(root):
+                if cwd.is_dir() and cwd.resolve().is_relative_to(root.resolve()):
                     self.session_cwds.move_to_end(key)
                     return cwd
             except OSError:
@@ -482,7 +488,7 @@ def register_commands(ctx):
             bind_job=getattr(ctx.mcp.permissions, "bind_job", None),
             prepare_command=getattr(ctx.mcp.permissions, "prepare_command", None),
             deadline=deadline,
-            cwd_key=None if run_in_background else (cid, scope.project),
+            cwd_key=None if run_in_background else jobs.cwd_key(cid, scope.project),
             cwd_root=None if run_in_background else root,
         )
 

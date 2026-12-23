@@ -55,6 +55,8 @@ def resolve_approval_wait_seconds(explicit: float | None = None) -> float:
 class ProtectedMCP(FastMCP):
     async def list_tools(self):
         tools = await super().list_tools()
+        has_progress = self._tool_manager.get_tool("report_progress") is not None
+        has_approval = self._tool_manager.get_tool("approval_status") is not None
         receipt = {
             "type": "object",
             "required": ["id", "status", "next"],
@@ -80,13 +82,15 @@ class ProtectedMCP(FastMCP):
             if tool.outputSchema:
                 original = dict(tool.outputSchema)
                 definitions = original.pop("$defs", None)
-                original["properties"] = {
+                properties = {
                     **original.get("properties", {}),
                     "_owner_messages": messages,
-                    "_progress_hint": progress_hint,
                 }
+                if has_progress:
+                    properties["_progress_hint"] = progress_hint
+                original["properties"] = properties
                 variants = [original, interrupted]
-                if tool.name not in ("approval_status", "cancel_approval", "report_progress"):
+                if has_approval and tool.name not in ("approval_status", "cancel_approval", "report_progress"):
                     variants.append(receipt)
                 tool.outputSchema = {"type": "object", "anyOf": variants}
                 if definitions is not None:
@@ -305,8 +309,8 @@ class Permissions:
             current_session.reset(sess_ctx)
 
     @staticmethod
-    def attach_notes(result, notes, raw=None, *, progress_hint=None):
-        extra = {}
+    def attach_notes(result, notes, raw=None, *, progress_hint=None, details=None):
+        extra = dict(details or {})
         if notes:
             extra["_owner_messages"] = notes
         if progress_hint:
@@ -725,23 +729,28 @@ class Permissions:
                 self.store.finish_tool_call(self.instance, call_id, status)
 
     def _attach_instructions(self, raw, name, scope, session):
-        if not session or not scope.checkout or not isinstance(raw, dict):
-            return
+        if not session or not scope.checkout:
+            return None
         if name not in PROJECT_TOOLS and name not in FILES and name not in ("git_read", "Bash", "Read", "Write", "Edit"):
-            return
+            return None
         key = (session["token"], scope.project, scope.checkout)
         deliveries = self.instruction_deliveries
+        rules = None
         if name != "file_access_scope":
             if key in deliveries and deliveries[key] < 20:
                 deliveries[key] += 1
-                return
+                return None
             spec = self.projects.config["projects"][scope.project]
             rules = self.projects.instruction_data(Path(scope.checkout), spec, scope.instruction_exclusions)["inline_instructions"]
-            if rules:
-                raw["project_instructions"] = rules
         if len(deliveries) >= 1024 and key not in deliveries:
             deliveries.pop(next(iter(deliveries)))
         deliveries[key] = 0
+        if not rules:
+            return None
+        if isinstance(raw, dict):
+            raw["project_instructions"] = rules
+            return None
+        return {"project_instructions": rules}
 
     async def _invoke_tool(self, tool, cid, name, args, scope, revision, signature, session=None, *, allow_read=False):
         stamps = {path: stamp for path, stamp, *_ in signature} if scope.window_identity is None else {}
@@ -796,8 +805,9 @@ class Permissions:
                 current_session.reset(sess_ctx2)
         if file_cards := getattr(self, "file_cards", None):
             file_cards.publish(name, raw, session)
+        instruction_details = None
         if allow_read and executing_job.get()[1] is None:
-            self._attach_instructions(raw, name, scope, session)
+            instruction_details = self._attach_instructions(raw, name, scope, session)
         converted = tool.fn_metadata.convert_result(raw)
         if isinstance(converted, types.CallToolResult):
             result = converted
@@ -810,6 +820,7 @@ class Permissions:
                 self.store.claim_pending_notes(self._session_cid(cid, session), name, session["token"] if session else None),
                 raw,
                 progress_hint=self._record_progress_cadence(cid, session, name),
+                details=instruction_details,
             )
         return result
 
