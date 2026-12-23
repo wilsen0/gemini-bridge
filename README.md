@@ -14,6 +14,35 @@ Zero port-forwarding and zero VPS required: works out of the box with a free **C
 
 Supports **Linux, macOS, and Windows**. Optional headless web preview is available across platforms, the standalone Desktop Companion targets Windows, and Godot playtesting/recording is verified on Linux. Web screenshots are saved locally alongside console/network diagnostics; if Gemini Web occasionally fails to read an MCP image block directly, attach the saved screenshot file to the chat.
 
+---
+
+## Local Fork Changes (vs. upstream v0.3.0)
+
+This repository is a personal fork of [Sword-New-New/Gemini-Bridge](https://github.com/Sword-New-New/Gemini-Bridge) based on `v0.3.0`. The upstream install and feature sections below are kept for reference; the official bootstrap scripts install the upstream release, not this fork.
+
+### Changes from the upstream version
+
+- **6-tool surface**: only `Bash`, `command_status`, `stop_command`, `Read`, `Write`, and `Edit` are exposed. Upstream file/Git/search/task/power/plugin tools, `run_command`, `approval_status`, `cancel_approval`, and `report_progress` are no longer listed by MCP.
+- **Claude Code tool contract**: `Bash`/`Read`/`Write`/`Edit` use the canonical Claude Code 2.1.323 descriptions and input schemas (with short bridge runtime notes); the bridge injects `session_id` to bind calls to a chat session.
+- **Direct calls, no approval UX**: local tool calls execute directly under project policy; approval/pending/progress instructions and output-schema fields are removed from prompts, descriptions, and schemas. The underlying permission engine remains for project/right/path/policy enforcement.
+- **Bash runtime**: runs `bash -c` in the registered project checkout with an allowlisted dev/session environment (conda/venv, proxy, SSH agent, DISPLAY; secret-like keys excluded). `cd` persistence is per chat session and only updates after a successful command ending inside the project (leaving the project resets to the root; failed commands keep the previous directory). Foreground calls wait at most 20 s and then hand off a `job_id`; foreground `timeout` defaults to 120 s (max 600 s) and kills the process group with `state="timed_out"`; each stream keeps a 256 KB ring buffer and returns tail/truncation flags/total bytes; background jobs are not stopped by `timeout`.
+- **Read/Write/Edit implementation**: confined to registered project directories with `.git` blocked. `Read` supports line-numbered text, images, PDFs (`pdfinfo`/`pdftotext`; PDFs over 10 pages require `pages`, max 20 pages per request), and Jupyter notebooks (cells plus outputs/images), with 8 MiB text default / 64 MiB `allow_large`, `offset`/`limit`, and truncation/offset warnings. `Write` atomically writes UTF-8 text (≤8 MiB), creates parent directories, and preserves an existing file's mode. `Edit` supports unique exact replacement, `replace_all`, CRLF normalization/preservation, and `old_string=""` file creation. Existing files must be `Read` first; writes are rejected if the file changed since that Read (SHA-256 check). Read state is isolated per chat session.
+- **Project instructions**: `CLAUDE.md`/`AGENTS.md` and configured instruction files are delivered as `project_instructions` on tool results with the upstream delivery cadence.
+- **Local launcher / maintenance**: `local/run_service.py` starts the managed service; `backend/` is editable-installed into the venv, so changes take effect after a service restart. The `upstream` remote is fetch-only (`pushurl` disabled) for future sync.
+
+### Retained tools and why
+
+| Tool | Why it remains |
+| --- | --- |
+| `Bash` | Primary terminal entry for builds, tests, scripts, Git and CLI work in the project checkout with the local dev environment and timeout/background lifecycle control. |
+| `Read` | Structured file input: line-numbered text, images, PDFs and notebooks, and the Read-before-Write/Edit baseline used for stale-file checks. |
+| `Write` | Creates new files or intentionally replaces a whole file with atomic UTF-8 writes, encoding/NUL/size checks and automatic parent creation, avoiding shell quoting/redirection traps. |
+| `Edit` | Token-efficient exact edits with uniqueness/`replace_all`, CRLF preservation, stale-file rejection and atomic commit—safer than rewriting the whole file. |
+| `command_status` | Compensates for the Gemini Web MCP client aborting long tool calls (~60–90 s): foreground `Bash` returns `job_id` after 20 s, and `command_status` waits up to 35 s per call to return output, state and exit code without losing the job. |
+| `stop_command` | Stops a running foreground or background command process tree and returns the captured output tail; needed to cancel long builds, timed-out jobs and background dev servers. |
+
+---
+
 ## Key Features
 
 - **Native-Feeling Gemini Web UI**: Injects an isolated Shadow DOM control island and compact approval cards that match Gemini's light and dark themes without breaking page layout. Docks centered at the top on new chats and smoothly settles beneath the prompt box once a conversation starts.

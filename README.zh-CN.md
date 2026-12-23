@@ -12,6 +12,35 @@
 
 支持 **Linux、macOS 和 Windows**。网页预览可选安装，独立桌面伴侣主要面向 Windows，Godot 试玩与录制在 Linux 上验证。网页截图可保存并返回诊断信息；实测中 Gemini 网页有时无法识别 MCP 返回的图片内容，此时可以把保存的图片直接附到对话。
 
+---
+
+## 本地分支改动（相对上游 v0.3.0）
+
+本仓库是 [Sword-New-New/Gemini-Bridge](https://github.com/Sword-New-New/Gemini-Bridge) `v0.3.0` 的个人分支；下方保留的上游安装与功能说明用于参考，官方一键安装脚本安装的是上游发行版，而非本分支。
+
+### 相对原作者版本的改动
+
+- **工具面精简为 6 个**：仅暴露 `Bash`、`command_status`、`stop_command`、`Read`、`Write`、`Edit`。上游的文件/Git/搜索/任务/电源/插件工具、`run_command`、`approval_status`、`cancel_approval`、`report_progress` 均不再出现在 MCP 工具列表中。
+- **Claude Code 工具契约**：`Bash`/`Read`/`Write`/`Edit` 采用 Claude Code 2.1.323 的规范描述与输入 schema（附带简短桥接运行说明）；桥接层自动注入 `session_id` 绑定聊天会话。
+- **直接调用、去除审批交互**：本地调用在项目策略下直接执行；系统提示、工具描述和输出 schema 中不再包含审批/pending/进度提示字段。底层权限引擎保留，用于项目、权限、路径与策略强制校验。
+- **Bash 运行时**：在已登记项目检出目录中以 `bash -c` 执行；环境变量采用开发/会话白名单（conda/venv、代理、SSH agent、DISPLAY，过滤敏感变量）。`cd` 变更按聊天会话持久化，仅在命令成功且结束于项目内时更新（离开项目回到根目录，失败保留原目录）。前台调用最多等待 20 秒后交接 `job_id`；前台 `timeout` 默认 120 秒、最大 600 秒，到期终止进程组并返回 `state="timed_out"`；每路输出保留 256 KB 环形缓冲并返回尾部/截断标记/总字节数；后台任务不受 `timeout` 终止。
+- **Read/Write/Edit 实现**：限制在已登记项目目录并拦截 `.git`。`Read` 支持带行号文本、图片、PDF（`pdfinfo`/`pdftotext`；超过 10 页必须指定 `pages`，单次最多 20 页）与 Jupyter notebook（单元格及输出/图片），文本默认 8 MiB、`allow_large` 可到 64 MiB，支持 `offset`/`limit` 与截断/越界提示。`Write` 原子写入 UTF-8 文本（≤8 MiB）、自动创建父目录、保留已有文件权限。`Edit` 支持唯一精确替换、`replace_all`、CRLF 归一化/保留及 `old_string=""` 创建文件。已有文件必须先 `Read`，修改按 SHA-256 检测过期；读取状态按聊天会话隔离。
+- **项目指令送达**：`CLAUDE.md`/`AGENTS.md` 及配置的指令文件以 `project_instructions` 随工具结果返回，沿用上游投递节奏。
+- **本地启动与维护**：`local/run_service.py` 启动管理的服务；`backend/` 以 editable 方式安装到 venv，修改源码后重启服务生效。`upstream` 远端仅供拉取更新，push 已禁用。
+
+### 保留工具及必要性
+
+| 工具 | 保留原因 |
+| --- | --- |
+| `Bash` | 主要终端入口：在项目目录和本机开发环境中完成构建、测试、脚本、Git 与 CLI 操作，并提供超时/后台生命周期控制。 |
+| `Read` | 结构化安全读取：带行号文本、图片、PDF、notebook，并作为 Write/Edit 前的读取与过期检测基线。 |
+| `Write` | 创建或有意整体替换文件：原子 UTF-8 写入、编码/NUL/大小校验、自动建目录，避免 shell 引号与重定向陷阱。 |
+| `Edit` | 高性价比精确修改：唯一匹配/`replace_all`、保留 CRLF、拒绝过期文件、原子提交，比整文件重写更省 token 且更安全。 |
+| `command_status` | 补偿 Gemini Web MCP 客户端的长请求中断（约 60–90 秒）：前台 `Bash` 20 秒未完成即返回 `job_id`，`command_status` 每次最多等待 35 秒并取回状态、退出码与输出尾部，避免长命令结果丢失。 |
+| `stop_command` | 终止运行中的前台或后台命令进程树并返回已捕获输出尾部；用于取消长构建、超时任务和后台开发服务。 |
+
+---
+
 ## 核心特性
 
 - **原生融入 Gemini 网页界面**：通过隔离的 Shadow DOM 提供轻盈灵动岛控制台与紧凑审批卡片，风格贴合 Gemini 深/浅色界面，不破坏网页原布局；首页/新对话自动停泊于页面顶部居中，进入对话后通过实时弹簧物理平滑落至输入框下方，不遮挡会话流与系统菜单。
